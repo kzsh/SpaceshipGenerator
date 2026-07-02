@@ -1,0 +1,15 @@
+[project]
+name = "spaceship-generator"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv]
+# No PyPI dependencies; the only runtime is Blender's embedded Python.
+# This project uses uv solely for tooling (scripts, linting, formatting).
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
