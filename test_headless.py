@@ -66,6 +66,14 @@ os.makedirs(os.path.dirname(os.path.abspath(output_stem)), exist_ok=True)
 gltf_path = output_stem + '.gltf'
 obj_path  = output_stem + '.obj'
 
+blend_path = output_stem + '.blend'
+print(f"[test] Saving .blend to {blend_path} ...")
+try:
+    bpy.ops.wm.save_as_mainfile(filepath=blend_path)
+except Exception as exc:
+    print(f"[test] FAILED saving .blend: {exc}", file=sys.stderr)
+    sys.exit(1)
+
 print(f"[test] Exporting glTF to {gltf_path} ...")
 try:
     bpy.ops.export_scene.gltf(

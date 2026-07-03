@@ -16,9 +16,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Portable Blender extract bundled alongside this script may need stub libs
 # for X11/GL symbols that are not called in --background mode.
-BLENDER_LIB    = os.path.join(HERE, 'blender', 'lib')
-BLENDER_MESA   = os.path.join(HERE, 'blender', 'lib', 'mesa')
-BLENDER_STUBS  = os.path.join(HERE, 'blender', 'lib', 'stubs')
+BLENDER_LIB    = os.path.join(HERE, 'reference', 'blender', 'lib')
+BLENDER_MESA   = os.path.join(HERE, 'reference', 'blender', 'lib', 'mesa')
+BLENDER_STUBS  = os.path.join(HERE, 'reference', 'blender', 'lib', 'stubs')
 DEFAULT_OUTPUT_STEM = os.path.join(HERE, 'output', 'spaceship')
 DRIVER_SCRIPT  = os.path.join(HERE, 'test_headless.py')
 
@@ -27,7 +27,7 @@ def find_blender() -> str:
     """Return path to blender binary, searching common locations."""
     candidates = [
         'blender',                                       # on PATH
-        os.path.join(HERE, 'blender', 'blender'),        # portable extract next to this script
+        os.path.join(HERE, 'reference', 'blender', 'blender'),  # portable extract under reference/
         os.path.expanduser('~/blender/blender'),
         '/usr/bin/blender',
         '/usr/local/bin/blender',
@@ -84,7 +84,8 @@ def main():
     parser = argparse.ArgumentParser(description='Headless spaceship generation test')
     parser.add_argument('--blender', default=None, help='Path to blender binary')
     parser.add_argument('--seed',    default='test_seed', help='Random seed for generation')
-    parser.add_argument('--out', default=DEFAULT_OUTPUT_STEM, help='Output path stem (no extension)')
+    parser.add_argument('--out',  default=DEFAULT_OUTPUT_STEM, help='Output path stem (no extension)')
+    parser.add_argument('--open', action='store_true', help='Open the generated .blend in Blender after export')
     args = parser.parse_args()
 
     blender = args.blender or find_blender()
@@ -101,12 +102,16 @@ def main():
 
     rc = run_test(blender, args.seed, args.out)
     if rc == 0:
-        outputs = [args.out + ext for ext in ('.gltf', '.obj')]
+        outputs = [args.out + ext for ext in ('.blend', '.gltf', '.obj')]
         summary = ', '.join(
             f"{os.path.basename(p)} ({os.path.getsize(p)/1024:.1f} KB)"
             for p in outputs if os.path.isfile(p)
         )
         print(f"\n[runner] PASS — {summary}")
+        if args.open:
+            blend_path = args.out + '.blend'
+            print(f"[runner] Opening {blend_path} ...")
+            subprocess.Popen([blender, blend_path], env=build_env())
     else:
         print(f"\n[runner] FAIL — blender exited with code {rc}", file=sys.stderr)
     sys.exit(rc)
