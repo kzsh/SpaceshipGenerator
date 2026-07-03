@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """
-Test runner: invokes Blender headlessly to generate a spaceship and
-verifies the exported output file.
+Headless spaceship generation runner.
 
-Usage:
-    python test_generate.py [--blender /path/to/blender] [--seed SEED] [--out OUTPUT.glb]
+Single ship:
+    python test_generate.py --seed my_seed
+
+Batch (each ship gets its own output/<seed>/ subdirectory):
+    python test_generate.py --count 10
+
+Open in Blender after generating:
+    python test_generate.py --seed my_seed --open
 """
 
 import argparse
+import json
 import os
+import secrets
 import subprocess
 import sys
 
@@ -66,26 +73,52 @@ def build_env() -> dict:
     return env
 
 
-def run_test(blender: str, seed: str, output: str) -> int:
+def run_one(blender: str, seed: str, stem: str) -> int:
     cmd = [
         blender,
         '--background',
         '--python', DRIVER_SCRIPT,
         '--',
         seed,
-        output,
+        stem,
     ]
-    print(f"[runner] Running: {' '.join(cmd)}\n")
+    print(f"[runner] seed={seed}  out={stem}")
     result = subprocess.run(cmd, env=build_env())
     return result.returncode
 
 
+def update_output(_new_seeds: list[str]) -> None:
+    """Rebuild output/manifest.json from disk contents."""
+    output_dir    = os.path.join(HERE, 'output')
+    manifest_path = os.path.join(output_dir, 'manifest.json')
+
+    os.makedirs(output_dir, exist_ok=True)
+
+    seeds = sorted(
+        entry.name
+        for entry in os.scandir(output_dir)
+        if entry.is_dir() and os.path.isfile(os.path.join(entry.path, 'spaceship.gltf'))
+    )
+
+    with open(manifest_path, 'w') as f:
+        json.dump([{'seed': s} for s in seeds], f, indent=2)
+
+
+def summarise(stem: str) -> str:
+    outputs = [stem + ext for ext in ('.blend', '.gltf', '.obj')]
+    return ', '.join(
+        f"{os.path.basename(p)} ({os.path.getsize(p)/1024:.1f} KB)"
+        for p in outputs if os.path.isfile(p)
+    )
+
+
 def main():
-    parser = argparse.ArgumentParser(description='Headless spaceship generation test')
-    parser.add_argument('--blender', default=None, help='Path to blender binary')
-    parser.add_argument('--seed',    default='test_seed', help='Random seed for generation')
-    parser.add_argument('--out',  default=DEFAULT_OUTPUT_STEM, help='Output path stem (no extension)')
-    parser.add_argument('--open', action='store_true', help='Open the generated .blend in Blender after export')
+    parser = argparse.ArgumentParser(description='Headless spaceship generation')
+    parser.add_argument('--blender', default=None,        help='Path to blender binary')
+    parser.add_argument('--seed',    default=None,        help='Seed for a single ship (default: random)')
+    parser.add_argument('--out',     default=None,        help='Output path stem for a single ship')
+    parser.add_argument('--count',   type=int, default=1, help='Number of ships to generate (each gets its own output/<seed>/ dir)')
+    parser.add_argument('--open',    action='store_true', help='Open the .blend in Blender after generating (single ship only)')
     args = parser.parse_args()
 
     blender = args.blender or find_blender()
@@ -100,21 +133,41 @@ def main():
         )
         sys.exit(2)
 
-    rc = run_test(blender, args.seed, args.out)
-    if rc == 0:
-        outputs = [args.out + ext for ext in ('.blend', '.gltf', '.obj')]
-        summary = ', '.join(
-            f"{os.path.basename(p)} ({os.path.getsize(p)/1024:.1f} KB)"
-            for p in outputs if os.path.isfile(p)
-        )
-        print(f"\n[runner] PASS — {summary}")
-        if args.open:
-            blend_path = args.out + '.blend'
-            print(f"[runner] Opening {blend_path} ...")
-            subprocess.Popen([blender, blend_path], env=build_env())
+    if args.count > 1:
+        # Batch mode: each ship goes into output/<seed>/spaceship
+        seeds  = [secrets.token_hex(4) for _ in range(args.count)]
+        failed = []
+        for i, seed in enumerate(seeds):
+            stem = os.path.join(HERE, 'output', seed, 'spaceship')
+            os.makedirs(os.path.dirname(stem), exist_ok=True)
+            rc = run_one(blender, seed, stem)
+            if rc == 0:
+                print(f"  [{i+1}/{args.count}] OK — {summarise(stem)}")
+            else:
+                print(f"  [{i+1}/{args.count}] FAIL (seed={seed})", file=sys.stderr)
+                failed.append(seed)
+        succeeded = [s for s in seeds if s not in failed]
+        update_output(succeeded)
+        if failed:
+            print(f"\n[runner] {len(failed)} failed: {failed}", file=sys.stderr)
+            sys.exit(1)
+        print(f"\n[runner] {args.count} ships in output/  —  open output/index.html to browse")
     else:
-        print(f"\n[runner] FAIL — blender exited with code {rc}", file=sys.stderr)
-    sys.exit(rc)
+        # Single ship
+        seed = args.seed or secrets.token_hex(4)
+        stem = args.out or os.path.join(HERE, 'output', seed, 'spaceship')
+        os.makedirs(os.path.dirname(stem), exist_ok=True)
+        rc = run_one(blender, seed, stem)
+        if rc == 0:
+            update_output([seed])
+            print(f"\n[runner] PASS — {summarise(stem)}")
+            if args.open:
+                blend_path = stem + '.blend'
+                print(f"[runner] Opening {blend_path} ...")
+                subprocess.Popen([blender, blend_path], env=build_env())
+        else:
+            print(f"\n[runner] FAIL — blender exited with code {rc}", file=sys.stderr)
+        sys.exit(rc)
 
 
 if __name__ == '__main__':
