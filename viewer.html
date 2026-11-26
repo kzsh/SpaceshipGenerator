@@ -90,6 +90,7 @@
     import * as THREE          from 'three';
     import { GLTFLoader }      from 'three/addons/loaders/GLTFLoader.js';
     import { OrbitControls }   from 'three/addons/controls/OrbitControls.js';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
     // ── Load manifest ──────────────────────────────────────────────────────────
     let manifest;
@@ -168,13 +169,18 @@
 
       const camera = new THREE.PerspectiveCamera(40, W / H, 0.01, 2000);
 
-      scene.add(new THREE.AmbientLight(0xffffff, 0.7));
-      const key = new THREE.DirectionalLight(0xffffff, 1.8);
+      // Low ambient + environment reflections: the hull reads as metal
+      // rather than plastic once it has something to reflect.
+      scene.add(new THREE.AmbientLight(0xffffff, 0.15));
+      const key = new THREE.DirectionalLight(0xffffff, 2.0);
       key.position.set(6, 10, 6);
       scene.add(key);
-      const rim = new THREE.DirectionalLight(0x4466ff, 0.5);
+      const rim = new THREE.DirectionalLight(0x4466ff, 1.2);
       rim.position.set(-6, 2, -8);
       scene.add(rim);
+      const fill = new THREE.DirectionalLight(0xffffff, 0.25);
+      fill.position.set(-2, -6, 4);
+      scene.add(fill);
 
       const controls = new OrbitControls(camera, canvas);
       controls.autoRotate      = true;
@@ -223,6 +229,17 @@
     }
 
     // ── Render loop ────────────────────────────────────────────────────────────
+    // Shared IBL: generate the room environment once, apply to every card
+    {
+      const pmrem = new THREE.PMREMGenerator(scenes[0].renderer);
+      const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      for (const s of scenes) {
+        s.scene.environment = envTex;
+        s.scene.environmentIntensity = 0.35;
+      }
+      pmrem.dispose();
+    }
+
     setFilter('all');
 
     (function animate() {

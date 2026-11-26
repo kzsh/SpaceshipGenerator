@@ -14,6 +14,7 @@
 import os
 from colorsys import hls_to_rgb
 from enum import IntEnum
+from math import radians, sqrt
 from random import randint, random, randrange, seed, uniform
 
 import bmesh
@@ -173,6 +174,89 @@ def draw_hull_segment_length(base_length):
         return base_length * uniform(1.5, 2.5)
     return base_length * uniform(0.85, 1.15)
 
+# Pointy antennas scattered over a face in a jittered grid. Positions are
+# confined to the port half (y < -margin) so the final symmetrize mirrors
+# each spire into a symmetric pair instead of slicing islands on the plane.
+def add_antennas_to_face(bm, face):
+    if not face.is_valid or len(face.verts[:]) < 4:
+        return
+    horizontal_step = randint(4, 10)
+    vertical_step = randint(4, 10)
+    for h in range(horizontal_step):
+        top = face.verts[0].co.lerp(
+            face.verts[1].co, (h + 1) / float(horizontal_step + 1))
+        bottom = face.verts[3].co.lerp(
+            face.verts[2].co, (h + 1) / float(horizontal_step + 1))
+        for v in range(vertical_step):
+            if random() > 0.9:
+                pos = top.lerp(bottom, (v + 1) / float(vertical_step + 1))
+                face_size = sqrt(face.calc_area())
+                depth = uniform(0.1, 1.5) * face_size
+                depth_short = depth * uniform(0.02, 0.15)
+                base_diameter = uniform(0.005, 0.05)
+                if pos.y > -(base_diameter + 0.02):
+                    continue
+
+                material_index = Material.hull if random() > 0.5 else Material.hull_dark
+
+                num_segments = int(uniform(3, 6))
+                result = bmesh.ops.create_cone(bm,
+                                               cap_ends=False,
+                                               cap_tris=False,
+                                               segments=num_segments,
+                                               radius1=0,
+                                               radius2=base_diameter / 2,
+                                               depth=depth,
+                                               matrix=get_face_matrix(face, pos + face.normal * depth * 0.5))
+                for vert in result['verts']:
+                    for vert_face in vert.link_faces:
+                        vert_face.material_index = material_index
+
+                result = bmesh.ops.create_cone(bm,
+                                               cap_ends=True,
+                                               cap_tris=False,
+                                               segments=num_segments,
+                                               radius1=base_diameter * uniform(1, 1.5) / 2,
+                                               radius2=base_diameter * uniform(1.5, 2) / 2,
+                                               depth=depth_short,
+                                               matrix=get_face_matrix(face, pos + face.normal * depth_short * 0.45))
+                for vert in result['verts']:
+                    for vert_face in vert.link_faces:
+                        vert_face.material_index = material_index
+
+# Cluster of cylinders laid on a face, like nacelles or reactor pods.
+# Same port-half placement rule as the antennas; on faces whose plane runs
+# along y (top/bottom) the cylinder radius could cross the mirror plane,
+# so the position filter accounts for it.
+def add_cylinders_to_face(bm, face):
+    if not face.is_valid or len(face.verts[:]) < 4:
+        return
+    horizontal_step = randint(1, 3)
+    vertical_step = randint(1, 3)
+    num_segments = randint(6, 12)
+    face_width, face_height = get_face_width_and_height(face)
+    cylinder_depth = 1.3 * min(face_width / (horizontal_step + 2),
+                               face_height / (vertical_step + 2))
+    cylinder_size = cylinder_depth * 0.5
+    for h in range(horizontal_step):
+        top = face.verts[0].co.lerp(
+            face.verts[1].co, (h + 1) / float(horizontal_step + 1))
+        bottom = face.verts[3].co.lerp(
+            face.verts[2].co, (h + 1) / float(horizontal_step + 1))
+        for v in range(vertical_step):
+            pos = top.lerp(bottom, (v + 1) / float(vertical_step + 1))
+            if pos.y < -(cylinder_size / 2 + 0.02):
+                cylinder_matrix = get_face_matrix(face, pos) @ \
+                    Matrix.Rotation(radians(90), 3, 'X').to_4x4()
+                bmesh.ops.create_cone(bm,
+                                      cap_ends=True,
+                                      cap_tris=False,
+                                      segments=num_segments,
+                                      radius1=cylinder_size/2,
+                                      radius2=cylinder_size/2,
+                                      depth=cylinder_depth,
+                                      matrix=cylinder_matrix)
+
 # Mini-loft: a short extrusion chain off a hull spine face (top, bottom, or
 # side). Length is a fraction of the main hull segment so it reads as a
 # superstructure rather than a second hull. The cap is scaled about its own
@@ -263,6 +347,8 @@ def create_materials():
 
     mat = ret[Material.exhaust_burn]
     shader_node = getShaderNode(mat)
+    # Black albedo so the burn reads as pure glow in albedo bakes too
+    shader_node.inputs["Base Color"].default_value = (0, 0, 0, 1)
     shader_node.inputs["Emission Color"].default_value = glow_color
     shader_node.inputs["Emission Strength"].default_value = 5.0
 
@@ -367,6 +453,8 @@ def generate_spaceship(random_seed='',
     if create_face_detail:
         engine_faces = []
         grid_faces = []
+        antenna_faces = []
+        cylinder_faces = []
         for face in bm.faces[:]:
             if get_aspect_ratio(face) > 3:
                 continue
@@ -375,13 +463,31 @@ def generate_spaceship(random_seed='',
             if is_rear_face(face):
                 if not engine_faces or val > 0.5:
                     engine_faces.append(face)
-            elif val > 0.8:
+            elif face.normal.z > 0.9 and face.calc_center_bounds().z > 0:
+                # Upper deck: spires, pod clusters, plating
+                if val > 0.6:
+                    antenna_faces.append(face)
+                elif val > 0.35:
+                    cylinder_faces.append(face)
+                elif val > 0.2:
+                    grid_faces.append(face)
+            elif face.normal.y < -0.9:
+                # Port flank; symmetrize mirrors whatever lands here
+                if val > 0.55:
+                    cylinder_faces.append(face)
+                elif val > 0.4:
+                    grid_faces.append(face)
+            elif val > 0.85:
                 grid_faces.append(face)
 
         for face in engine_faces:
             add_exhaust_to_face(bm, face)
         for face in grid_faces:
             add_grid_to_face(bm, face)
+        for face in antenna_faces:
+            add_antennas_to_face(bm, face)
+        for face in cylinder_faces:
+            add_cylinders_to_face(bm, face)
 
     # Always mirror: port/starboard symmetry is a hard constraint here.
     bmesh.ops.symmetrize(bm, input=bm.verts[:] + bm.edges[:] + bm.faces[:],
