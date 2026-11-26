@@ -111,7 +111,7 @@ def push_site(staging):
                 path = os.path.join(staging, entry)
                 shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
     else:
-        os.makedirs(staging)
+        # staging exists already (TemporaryDirectory); git init accepts that
         git('init', '-q', '-b', BRANCH, staging)
         git('remote', 'add', REMOTE,
             git('remote', 'get-url', REMOTE, cwd=HERE).stdout.strip(),
