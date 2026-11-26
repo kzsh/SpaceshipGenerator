@@ -5,15 +5,23 @@ Blender, targeting the [EmptyEpsilon](https://github.com/daid/EmptyEpsilon)
 asset structure: bow at +x, engines at −x, z up, mirror symmetry about the
 keel plane.
 
-![Gallery render of a generated ship](screenshots/screenshot-1.png)
-![Gallery render of a generated ship](screenshots/screenshot-2.png)
-![Gallery render of a generated ship](screenshots/screenshot-3.png)
-![Gallery render of a generated ship](screenshots/screenshot-4.png)
-![Gallery render of a generated ship](screenshots/screenshot-5.png)
-![Gallery render of a generated ship](screenshots/screenshot-6.png)
-![Gallery render of a generated ship](screenshots/screenshot-7.png)
-![Gallery render of a generated ship](screenshots/screenshot-8.png)
-![Gallery render of a generated ship](screenshots/screenshot-9.png)
+<table>
+  <tr>
+    <td><img src="screenshots/screenshot-1.png" width="320" alt="Generated ship in the viewer"></td>
+    <td><img src="screenshots/screenshot-2.png" width="320" alt="Generated ship in the viewer"></td>
+    <td><img src="screenshots/screenshot-3.png" width="320" alt="Generated ship in the viewer"></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/screenshot-4.png" width="320" alt="Generated ship in the viewer"></td>
+    <td><img src="screenshots/screenshot-5.png" width="320" alt="Generated ship in the viewer"></td>
+    <td><img src="screenshots/screenshot-6.png" width="320" alt="Generated ship in the viewer"></td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/screenshot-7.png" width="320" alt="Generated ship in the viewer"></td>
+    <td><img src="screenshots/screenshot-8.png" width="320" alt="Generated ship in the viewer"></td>
+    <td><img src="screenshots/screenshot-9.png" width="320" alt="Generated ship in the viewer"></td>
+  </tr>
+</table>
 
 ## Credit
 
