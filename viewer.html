@@ -47,6 +47,23 @@
 
     .error { color: #a33; }
 
+    #filters {
+      display: inline-flex;
+      gap: 6px;
+      margin-left: 12px;
+    }
+
+    #filters button {
+      background: #10101e;
+      color: #555;
+      border: 1px solid #1a1a2e;
+      font: inherit;
+      padding: 1px 8px;
+      cursor: pointer;
+    }
+
+    #filters button.active { color: #aaa; border-color: #4466aa; }
+
     #empty {
       padding: 60px;
       text-align: center;
@@ -65,7 +82,7 @@
   </script>
 </head>
 <body>
-  <header>spaceship gallery</header>
+  <header>spaceship gallery<span id="filters"></span></header>
   <div id="empty">No ships yet. Run <code>python3 test_generate.py --count N</code></div>
   <div id="gallery"></div>
 
@@ -99,16 +116,38 @@
     const gallery  = document.getElementById('gallery');
     const scenes   = [];
 
-    for (const { seed } of manifest) {
+    // ── Generator filter ──────────────────────────────────────────────────────
+    const gens = [...new Set(manifest.map((e) => e.gen || 'spaceship'))];
+    let activeGen = 'all';
+    const cards = [];
+
+    const filtersEl = document.getElementById('filters');
+    function setFilter(gen) {
+      activeGen = gen;
+      for (const btn of filtersEl.children)
+        btn.classList.toggle('active', btn.dataset.gen === gen);
+      for (const card of cards)
+        card.el.style.display = (gen === 'all' || card.gen === gen) ? '' : 'none';
+    }
+    for (const gen of ['all', ...gens]) {
+      const btn = document.createElement('button');
+      btn.textContent = gen;
+      btn.dataset.gen = gen;
+      btn.onclick = () => setFilter(gen);
+      filtersEl.appendChild(btn);
+    }
+
+    for (const { seed, gen, file } of manifest) {
       const card   = document.createElement('div');
       card.className = 'card';
+      cards.push({ el: card, gen: gen || 'spaceship' });
 
       const canvas = document.createElement('canvas');
       card.appendChild(canvas);
 
       const label  = document.createElement('div');
       label.className = 'card-label';
-      label.textContent = seed;
+      label.textContent = gen ? `${seed}  ${gen}` : seed;
       card.appendChild(label);
 
       gallery.appendChild(card);
@@ -147,7 +186,7 @@
 
       // Load the model
       gltfLoad.load(
-        `${seed}/spaceship.gltf`,
+        `${seed}/${file || 'spaceship.gltf'}`,
         (gltf) => {
           scene.add(gltf.scene);
 
@@ -184,6 +223,8 @@
     }
 
     // ── Render loop ────────────────────────────────────────────────────────────
+    setFilter('all');
+
     (function animate() {
       requestAnimationFrame(animate);
       for (const { renderer, scene, camera, controls } of scenes) {

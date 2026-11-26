@@ -3,7 +3,7 @@
 Blender headless driver script.
 
 Run with:
-    blender --background --python test_headless.py -- [seed] [output.glb]
+    blender --background --python test_headless.py -- [seed] [output_stem] [module]
 
 Blender embeds its own Python interpreter, so bpy/bmesh are available.
 Everything after ' -- ' in the argv is forwarded to this script.
@@ -26,14 +26,16 @@ except ValueError:
     script_args = []
 
 seed_value  = script_args[0] if len(script_args) > 0 else 'test_seed'
-output_stem = script_args[1] if len(script_args) > 1 else os.path.join(plugin_dir, 'output', 'spaceship')
+output_stem = script_args[1] if len(script_args) > 1 else os.path.join(plugin_dir, 'output', 'ee_ship')
+generator_module = script_args[2] if len(script_args) > 2 else 'ee_ship_generator'
 
 # ── Make sure the plugin directory is importable ──────────────────────────────
 plugin_dir = os.path.dirname(os.path.abspath(__file__))
 if plugin_dir not in sys.path:
     sys.path.insert(0, plugin_dir)
 
-import spaceship_generator
+import importlib
+generator = importlib.import_module(generator_module)
 
 # ── Clear Blender's default scene (cube, light, camera are pre-loaded) ────────
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -41,7 +43,7 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 # ── Generate the spaceship ────────────────────────────────────────────────────
 print(f"\n[test] Generating spaceship with seed={seed_value!r} ...")
 try:
-    obj = spaceship_generator.generate_spaceship(random_seed=seed_value)
+    obj = generator.generate_spaceship(random_seed=seed_value)
 except Exception as exc:
     print(f"[test] FAILED during generation: {exc}", file=sys.stderr)
     sys.exit(1)

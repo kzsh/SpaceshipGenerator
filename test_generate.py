@@ -26,8 +26,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BLENDER_LIB    = os.path.join(HERE, 'reference', 'blender', 'lib')
 BLENDER_MESA   = os.path.join(HERE, 'reference', 'blender', 'lib', 'mesa')
 BLENDER_STUBS  = os.path.join(HERE, 'reference', 'blender', 'lib', 'stubs')
-DEFAULT_OUTPUT_STEM = os.path.join(HERE, 'output', 'spaceship')
 DRIVER_SCRIPT  = os.path.join(HERE, 'test_headless.py')
+
+# gen key -> (generator module, output file stem)
+GENERATORS = {
+    'ee': ('ee_ship_generator', 'ee_ship'),
+}
 
 
 def find_blender() -> str:
@@ -73,7 +77,7 @@ def build_env() -> dict:
     return env
 
 
-def run_one(blender: str, seed: str, stem: str) -> int:
+def run_one(blender: str, seed: str, stem: str, module: str) -> int:
     cmd = [
         blender,
         '--background',
@@ -81,6 +85,7 @@ def run_one(blender: str, seed: str, stem: str) -> int:
         '--',
         seed,
         stem,
+        module,
     ]
     print(f"[runner] seed={seed}  out={stem}")
     result = subprocess.run(cmd, env=build_env())
@@ -88,20 +93,23 @@ def run_one(blender: str, seed: str, stem: str) -> int:
 
 
 def update_output(_new_seeds: list[str]) -> None:
-    """Rebuild output/manifest.json from disk contents."""
+    """Rebuild output/manifest.json from disk contents, tagging each ship
+    with the generator that produced it."""
     output_dir    = os.path.join(HERE, 'output')
     manifest_path = os.path.join(output_dir, 'manifest.json')
 
     os.makedirs(output_dir, exist_ok=True)
 
-    seeds = sorted(
-        entry.name
-        for entry in os.scandir(output_dir)
-        if entry.is_dir() and os.path.isfile(os.path.join(entry.path, 'spaceship.gltf'))
-    )
+    entries = []
+    for entry in sorted(os.scandir(output_dir), key=lambda e: e.name):
+        if not entry.is_dir():
+            continue
+        for module, stem in GENERATORS.values():
+            if os.path.isfile(os.path.join(entry.path, stem + '.gltf')):
+                entries.append({'seed': entry.name, 'gen': stem, 'file': stem + '.gltf'})
 
     with open(manifest_path, 'w') as f:
-        json.dump([{'seed': s} for s in seeds], f, indent=2)
+        json.dump(entries, f, indent=2)
 
 
 def summarise(stem: str) -> str:
@@ -119,7 +127,10 @@ def main():
     parser.add_argument('--out',     default=None,        help='Output path stem for a single ship')
     parser.add_argument('--count',   type=int, default=1, help='Number of ships to generate (each gets its own output/<seed>/ dir)')
     parser.add_argument('--open',    action='store_true', help='Open the .blend in Blender after generating (single ship only)')
+    parser.add_argument('--gen',     default='ee', choices=sorted(GENERATORS), help='Which generator to run')
     args = parser.parse_args()
+
+    module, file_stem = GENERATORS[args.gen]
 
     blender = args.blender or find_blender()
     if not blender:
@@ -134,13 +145,13 @@ def main():
         sys.exit(2)
 
     if args.count > 1:
-        # Batch mode: each ship goes into output/<seed>/spaceship
+        # Batch mode: each ship goes into output/<seed>/<file stem>
         seeds  = [secrets.token_hex(4) for _ in range(args.count)]
         failed = []
         for i, seed in enumerate(seeds):
-            stem = os.path.join(HERE, 'output', seed, 'spaceship')
+            stem = os.path.join(HERE, 'output', seed, file_stem)
             os.makedirs(os.path.dirname(stem), exist_ok=True)
-            rc = run_one(blender, seed, stem)
+            rc = run_one(blender, seed, stem, module)
             if rc == 0:
                 print(f"  [{i+1}/{args.count}] OK — {summarise(stem)}")
             else:
@@ -155,9 +166,9 @@ def main():
     else:
         # Single ship
         seed = args.seed or secrets.token_hex(4)
-        stem = args.out or os.path.join(HERE, 'output', seed, 'spaceship')
+        stem = args.out or os.path.join(HERE, 'output', seed, file_stem)
         os.makedirs(os.path.dirname(stem), exist_ok=True)
-        rc = run_one(blender, seed, stem)
+        rc = run_one(blender, seed, stem, module)
         if rc == 0:
             update_output([seed])
             print(f"\n[runner] PASS — {summarise(stem)}")
