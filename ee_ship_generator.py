@@ -12,13 +12,13 @@
 # hull is lofted as a tapering tube instead of a perturbed extrusion chain.
 
 import os
-import bpy
-import bmesh
-from math import radians
-from mathutils import Vector, Matrix
-from random import random, seed, uniform, randint, randrange
-from enum import IntEnum
 from colorsys import hls_to_rgb
+from enum import IntEnum
+from random import randint, random, randrange, seed, uniform
+
+import bmesh
+import bpy
+from mathutils import Matrix, Vector
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 

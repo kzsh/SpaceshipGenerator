@@ -10,6 +10,7 @@ dependencies = []
 
 [tool.ruff]
 line-length = 100
+exclude = ["original-reference", "reference", "output", ".venv"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I"]

@@ -16,9 +16,8 @@ Requires push access to origin and Pages enabled for the gh-pages branch
 
 import argparse
 import hashlib
-import re
-import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -121,7 +120,7 @@ def push_site(staging):
     build_site(staging)
 
     git('add', '-A', cwd=staging)
-    committed = git('commit', '-m', f'Deploy gallery', '--quiet',
+    committed = git('commit', '-m', 'Deploy gallery', '--quiet',
                     cwd=staging, check=False).returncode == 0
     if not committed:
         print('[pages] no changes since last deploy')

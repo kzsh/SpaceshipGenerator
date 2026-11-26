@@ -13,8 +13,9 @@ Exit codes:
     1  generation or export error
 """
 
-import sys
 import os
+import sys
+
 import bpy
 
 # ── Parse args passed after the ' -- ' separator ─────────────────────────────
@@ -35,6 +36,7 @@ if plugin_dir not in sys.path:
     sys.path.insert(0, plugin_dir)
 
 import importlib
+
 generator = importlib.import_module(generator_module)
 
 # ── Clear Blender's default scene (cube, light, camera are pre-loaded) ────────
