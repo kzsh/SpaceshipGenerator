@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Spaceship Gallery</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #0d0d1a;
+      color: #aaa;
+      font-family: monospace;
+    }
+
+    header {
+      padding: 14px 16px;
+      font-size: 0.8rem;
+      color: #444;
+      border-bottom: 1px solid #1a1a2e;
+    }
+
+    #gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      gap: 2px;
+      padding: 2px;
+    }
+
+    .card {
+      background: #10101e;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .card canvas {
+      display: block;
+      width: 100%;
+      height: 280px;
+    }
+
+    .card-label {
+      padding: 6px 10px;
+      font-size: 0.7rem;
+      color: #555;
+      user-select: all;
+    }
+
+    .error { color: #a33; }
+
+    #filters {
+      display: inline-flex;
+      gap: 6px;
+      margin-left: 12px;
+    }
+
+    #filters button {
+      background: #10101e;
+      color: #555;
+      border: 1px solid #1a1a2e;
+      font: inherit;
+      padding: 1px 8px;
+      cursor: pointer;
+    }
+
+    #filters button.active { color: #aaa; border-color: #4466aa; }
+
+    #empty {
+      padding: 60px;
+      text-align: center;
+      color: #333;
+      display: none;
+    }
+  </style>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three":          "https://cdn.jsdelivr.net/npm/three@0.168.0/build/three.module.js",
+      "three/addons/":  "https://cdn.jsdelivr.net/npm/three@0.168.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <header>spaceship gallery<span id="filters"></span></header>
+  <div id="empty">No ships yet. Run <code>python3 test_generate.py --count N</code></div>
+  <div id="gallery"></div>
+
+  <script type="module">
+    import * as THREE          from 'three';
+    import { GLTFLoader }      from 'three/addons/loaders/GLTFLoader.js';
+    import { OrbitControls }   from 'three/addons/controls/OrbitControls.js';
+
+    // ── Load manifest ──────────────────────────────────────────────────────────
+    let manifest;
+    try {
+      manifest = await fetch('manifest.json').then(r => {
+        if (!r.ok) throw new Error(r.status);
+        return r.json();
+      });
+    } catch (e) {
+      document.getElementById('empty').style.display = 'block';
+      document.getElementById('empty').textContent = 'Could not load manifest.json';
+      throw e;
+    }
+
+    if (!manifest.length) {
+      document.getElementById('empty').style.display = 'block';
+    }
+
+    // ── Shared loader ──────────────────────────────────────────────────────────
+    const loader   = new THREE.LoadingManager();
+    const gltfLoad = new GLTFLoader(loader);
+
+    // ── Per-card setup ─────────────────────────────────────────────────────────
+    const gallery  = document.getElementById('gallery');
+    const scenes   = [];
+
+    // ── Generator filter ──────────────────────────────────────────────────────
+    const gens = [...new Set(manifest.map((e) => e.gen || 'spaceship'))];
+    let activeGen = 'all';
+    const cards = [];
+
+    const filtersEl = document.getElementById('filters');
+    function setFilter(gen) {
+      activeGen = gen;
+      for (const btn of filtersEl.children)
+        btn.classList.toggle('active', btn.dataset.gen === gen);
+      for (const card of cards)
+        card.el.style.display = (gen === 'all' || card.gen === gen) ? '' : 'none';
+    }
+    for (const gen of ['all', ...gens]) {
+      const btn = document.createElement('button');
+      btn.textContent = gen;
+      btn.dataset.gen = gen;
+      btn.onclick = () => setFilter(gen);
+      filtersEl.appendChild(btn);
+    }
+
+    for (const { seed, gen, file } of manifest) {
+      const card   = document.createElement('div');
+      card.className = 'card';
+      cards.push({ el: card, gen: gen || 'spaceship' });
+
+      const canvas = document.createElement('canvas');
+      card.appendChild(canvas);
+
+      const label  = document.createElement('div');
+      label.className = 'card-label';
+      label.textContent = gen ? `${seed}  ${gen}` : seed;
+      card.appendChild(label);
+
+      gallery.appendChild(card);
+
+      // Three.js scene for this card
+      const W = canvas.offsetWidth  || 300;
+      const H = canvas.offsetHeight || 280;
+
+      const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+      renderer.setSize(W, H, false);
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping      = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.2;
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x10101e);
+
+      const camera = new THREE.PerspectiveCamera(40, W / H, 0.01, 2000);
+
+      scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+      const key = new THREE.DirectionalLight(0xffffff, 1.8);
+      key.position.set(6, 10, 6);
+      scene.add(key);
+      const rim = new THREE.DirectionalLight(0x4466ff, 0.5);
+      rim.position.set(-6, 2, -8);
+      scene.add(rim);
+
+      const controls = new OrbitControls(camera, canvas);
+      controls.autoRotate      = true;
+      controls.autoRotateSpeed = 0.7;
+      controls.enableDamping   = true;
+      controls.dampingFactor   = 0.06;
+
+      scenes.push({ renderer, scene, camera, controls });
+
+      // Load the model
+      gltfLoad.load(
+        `${seed}/${file || 'spaceship.gltf'}`,
+        (gltf) => {
+          scene.add(gltf.scene);
+
+          // Fit camera to bounding box
+          const box    = new THREE.Box3().setFromObject(gltf.scene);
+          const center = box.getCenter(new THREE.Vector3());
+          const size   = box.getSize(new THREE.Vector3());
+          const maxDim = Math.max(size.x, size.y, size.z);
+          const fov    = camera.fov * (Math.PI / 180);
+          const dist   = (maxDim / 2) / Math.tan(fov / 2) * 2.2;
+
+          camera.position.set(
+            center.x + dist * 0.4,
+            center.y + dist * 0.25,
+            center.z + dist,
+          );
+          controls.target.copy(center);
+          controls.update();
+        },
+        undefined,
+        () => { label.textContent = `${seed}  (load failed)`; label.classList.add('error'); },
+      );
+
+      // Keep canvas pixel dimensions in sync with CSS layout size
+      new ResizeObserver(() => {
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+        if (w && h) {
+          renderer.setSize(w, h, false);
+          camera.aspect = w / h;
+          camera.updateProjectionMatrix();
+        }
+      }).observe(canvas);
+    }
+
+    // ── Render loop ────────────────────────────────────────────────────────────
+    setFilter('all');
+
+    (function animate() {
+      requestAnimationFrame(animate);
+      for (const { renderer, scene, camera, controls } of scenes) {
+        controls.update();
+        renderer.render(scene, camera);
+      }
+    })();
+  </script>
+</body>
+</html>

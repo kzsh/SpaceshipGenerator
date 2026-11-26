@@ -1,0 +1,34 @@
+# Blender 4.3.2 MTL File: 'ee_ship.blend'
+# www.blender.org
+
+newmtl exhaust_burn
+Ns 250.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 5.000000 1.926202 1.631132
+Ni 1.500000
+d 1.000000
+illum 2
+
+newmtl hull
+Ns 250.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.161534 0.133034 0.199846
+Ks 0.100000 0.100000 0.100000
+Ke 0.000000 0.000000 0.000000
+Ni 1.500000
+d 1.000000
+illum 2
+map_Bump -bm 1.000000 /home/kzsh/src/remote/SpaceshipGenerator/textures/hull_normal.png
+
+newmtl hull_dark
+Ns 250.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.048460 0.039910 0.059954
+Ks 0.100000 0.100000 0.100000
+Ke 0.000000 0.000000 0.000000
+Ni 1.500000
+d 1.000000
+illum 2
+map_Bump -bm 1.000000 /home/kzsh/src/remote/SpaceshipGenerator/textures/hull_normal.png
