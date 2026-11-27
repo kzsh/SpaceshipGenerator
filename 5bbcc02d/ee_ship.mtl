@@ -4,9 +4,9 @@
 newmtl exhaust_burn
 Ns 250.000000
 Ka 1.000000 1.000000 1.000000
-Kd 0.800000 0.800000 0.800000
+Kd 0.000000 0.000000 0.000000
 Ks 0.500000 0.500000 0.500000
-Ke 3.281524 2.643311 5.000000
+Ke 5.000000 3.169241 2.527426
 Ni 1.500000
 d 1.000000
 illum 2
@@ -14,32 +14,19 @@ illum 2
 newmtl hull
 Ns 250.000000
 Ka 1.000000 1.000000 1.000000
-Kd 0.147430 0.228726 0.210761
+Kd 0.053146 0.080075 0.077729
 Ks 0.100000 0.100000 0.100000
 Ke 0.000000 0.000000 0.000000
 Ni 1.500000
 d 1.000000
 illum 2
-map_Bump -bm 1.000000 /home/kzsh/src/remote/SpaceshipGenerator/textures/hull_normal.png
 
 newmtl hull_dark
 Ns 250.000000
 Ka 1.000000 1.000000 1.000000
-Kd 0.044229 0.068618 0.063228
+Kd 0.015944 0.024022 0.023319
 Ks 0.100000 0.100000 0.100000
 Ke 0.000000 0.000000 0.000000
 Ni 1.500000
 d 1.000000
 illum 2
-map_Bump -bm 1.000000 /home/kzsh/src/remote/SpaceshipGenerator/textures/hull_normal.png
-
-newmtl hull_lights
-Ns 250.000000
-Ka 1.000000 1.000000 1.000000
-Kd 0.147430 0.228726 0.210761
-Ks 0.100000 0.100000 0.100000
-Ni 1.500000
-d 1.000000
-illum 2
-map_Ke /home/kzsh/src/remote/SpaceshipGenerator/textures/hull_lights_emit.png
-map_Bump -bm 1.000000 /home/kzsh/src/remote/SpaceshipGenerator/textures/hull_normal.png

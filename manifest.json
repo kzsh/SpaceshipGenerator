@@ -30,6 +30,16 @@
     "file": "ee_ship.gltf"
   },
   {
+    "seed": "276378ef",
+    "gen": "ee_ship",
+    "file": "ee_ship.gltf"
+  },
+  {
+    "seed": "2c412e18",
+    "gen": "ee_ship",
+    "file": "ee_ship.gltf"
+  },
+  {
     "seed": "2cfaede1",
     "gen": "ee_ship",
     "file": "ee_ship.gltf"
@@ -90,6 +100,11 @@
     "file": "ee_ship.gltf"
   },
   {
+    "seed": "84f8b50b",
+    "gen": "ee_ship",
+    "file": "ee_ship.gltf"
+  },
+  {
     "seed": "8d811273",
     "gen": "ee_ship",
     "file": "ee_ship.gltf"
@@ -140,7 +155,17 @@
     "file": "ee_ship.gltf"
   },
   {
+    "seed": "detail_test",
+    "gen": "ee_ship",
+    "file": "ee_ship.gltf"
+  },
+  {
     "seed": "e492238f",
+    "gen": "ee_ship",
+    "file": "ee_ship.gltf"
+  },
+  {
+    "seed": "e7240fdb",
     "gen": "ee_ship",
     "file": "ee_ship.gltf"
   },
@@ -165,7 +190,17 @@
     "file": "ee_ship.gltf"
   },
   {
+    "seed": "f99a5594",
+    "gen": "ee_ship",
+    "file": "ee_ship.gltf"
+  },
+  {
     "seed": "fc1aa2ab",
+    "gen": "ee_ship",
+    "file": "ee_ship.gltf"
+  },
+  {
+    "seed": "feb24cc2",
     "gen": "ee_ship",
     "file": "ee_ship.gltf"
   },
