@@ -96,6 +96,10 @@ Pushes the viewer plus glTF files from `output/` to the `gh-pages` branch.
 Requires Pages enabled for that branch (Settings → Pages). See the script
 docstring.
 
+## Load a ship in EmptyEpsilon without a pack
+
+See [loading a ship without a pack](docs/loading-without-a-pack.md) to use `ee_pack.py` output directly from EmptyEpsilon's `resources/`.
+
 ## How it works
 
 `test_generate.py` is the outer runner. It locates the Blender binary, sets up `LD_LIBRARY_PATH` for the portable build's Mesa and stub X11 libraries, then invokes:

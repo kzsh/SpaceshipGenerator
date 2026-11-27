@@ -312,6 +312,9 @@ def add_hull_normal_map(mat, hull_normal_map):
     tex_coords_node = ntree.nodes.new('ShaderNodeTexCoord')
     links.new(tex_coords_node.outputs['Object'], teximage_node.inputs['Vector'])
     normalMap_node = ntree.nodes.new('ShaderNodeNormalMap')
+    # Full strength reads as grime mottling; at this level the texture only
+    # breaks up flat shading while geometry/bevels carry the panel detail.
+    normalMap_node.inputs['Strength'].default_value = 0.15
     links.new(teximage_node.outputs[0], normalMap_node.inputs['Color'])
     links.new(normalMap_node.outputs['Normal'], shader.inputs['Normal'])
     return tex_coords_node

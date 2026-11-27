@@ -10,6 +10,9 @@
       background: #0d0d1a;
       color: #aaa;
       font-family: monospace;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
     }
 
     header {
@@ -21,9 +24,14 @@
 
     #gallery {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-      gap: 2px;
-      padding: 2px;
+      /* --cols is set by layoutGrid() to keep cells near square. 1fr rows
+         stretch into the flexed height; the 280px minimum takes over, and the
+         page scrolls, once a page holds more than fits. */
+      grid-template-columns: repeat(var(--cols, 1), 1fr);
+      grid-auto-rows: minmax(280px, 1fr);
+      flex: 1;
+      gap: 1em;
+      padding: 1em;
     }
 
     .card {
@@ -35,7 +43,8 @@
     .card canvas {
       display: block;
       width: 100%;
-      height: 280px;
+      flex: 1;
+      min-height: 0;
     }
 
     .card-label {
@@ -64,6 +73,68 @@
 
     #filters button.active { color: #aaa; border-color: #4466aa; }
 
+    #light {
+      display: inline-flex;
+      gap: 12px;
+      margin-left: 24px;
+      align-items: center;
+    }
+
+    #light label { display: inline-flex; gap: 6px; align-items: center; }
+    #light output { display: inline-block; width: 4ch; text-align: right; color: #aaa; }
+    #light input[type=color] { width: 2.5em; height: 1.4em; border: 1px solid #1a1a2e; background: none; cursor: pointer; }
+
+    #pager {
+      display: inline-flex;
+      gap: 6px;
+      margin-left: 24px;
+      align-items: center;
+    }
+    #pager button {
+      background: #10101e;
+      color: #aaa;
+      border: 1px solid #1a1a2e;
+      font: inherit;
+      padding: 1px 8px;
+      cursor: pointer;
+    }
+    #pager button:disabled { color: #333; cursor: default; }
+    #pager output { color: #aaa; }
+    #pager input {
+      width: 4em;
+      background: #10101e;
+      color: #aaa;
+      border: 1px solid #1a1a2e;
+      font: inherit;
+    }
+
+    .card { position: relative; }
+
+    .fs-toggle {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      width: 24px;
+      height: 24px;
+      padding: 3px;
+      background: #10101ecc;
+      color: #555;
+      border: 1px solid #1a1a2e;
+      cursor: pointer;
+    }
+    .fs-toggle:hover { color: #aaa; border-color: #4466aa; }
+    .fs-toggle svg { display: block; width: 100%; height: 100%; }
+    .fs-toggle .collapse { display: none; }
+    .card.focused .fs-toggle .expand { display: none; }
+    .card.focused .fs-toggle .collapse { display: block; }
+
+    /* Single-model view: header stays for the filter, light, and paging
+       controls; the focused card takes the rest of the viewport. */
+    body.single { height: 100vh; display: flex; flex-direction: column; }
+    body.single #gallery { flex: 1; min-height: 0; display: flex; padding: 0; }
+    body.single .card:not(.focused) { display: none; }
+    body.single .card.focused { display: flex; flex: 1; min-height: 0; }
+
     #empty {
       padding: 60px;
       text-align: center;
@@ -82,7 +153,19 @@
   </script>
 </head>
 <body>
-  <header>spaceship gallery<span id="filters"></span></header>
+  <header>spaceship gallery<span id="filters"></span>
+    <span id="light">
+      <label>light az <input id="light-az" type="range" min="-180" max="180" value="45"><output id="light-az-val"></output></label>
+      <label>el <input id="light-el" type="range" min="-90" max="90" value="50"><output id="light-el-val"></output></label>
+      <label>color <input id="light-color" type="color" value="#ffffff"></label>
+    </span>
+    <span id="pager">
+      <button id="prev">prev</button>
+      <output id="page-info"></output>
+      <button id="next">next</button>
+      <label>per page <input id="per-page" type="number" min="1" value="2"></label>
+    </span>
+  </header>
   <div id="empty">No ships yet. Run <code>python3 test_generate.py --count N</code></div>
   <div id="gallery"></div>
 
@@ -110,50 +193,71 @@
     }
 
     // ── Shared loader ──────────────────────────────────────────────────────────
-    const loader   = new THREE.LoadingManager();
-    const gltfLoad = new GLTFLoader(loader);
+    const gltfLoad = new GLTFLoader(new THREE.LoadingManager());
 
-    // ── Per-card setup ─────────────────────────────────────────────────────────
     const gallery  = document.getElementById('gallery');
-    const scenes   = [];
+    // Live cards for the current page only; each owns a WebGL context, which
+    // browsers cap (typically ~16), so off-page cards are torn down.
+    let live = [];
 
-    // ── Generator filter ──────────────────────────────────────────────────────
-    const gens = [...new Set(manifest.map((e) => e.gen || 'spaceship'))];
-    let activeGen = 'all';
-    const cards = [];
+    // ── Global light settings, applied to every live card ─────────────────────
+    const azInput    = document.getElementById('light-az');
+    const elInput    = document.getElementById('light-el');
+    const colorInput = document.getElementById('light-color');
 
-    const filtersEl = document.getElementById('filters');
-    function setFilter(gen) {
-      activeGen = gen;
-      for (const btn of filtersEl.children)
-        btn.classList.toggle('active', btn.dataset.gen === gen);
-      for (const card of cards)
-        card.el.style.display = (gen === 'all' || card.gen === gen) ? '' : 'none';
+    // glTF is y-up, so azimuth turns about y from +x (bow) toward +z and
+    // elevation is measured from the xz plane; negative lights from below.
+    // Only direction matters for a DirectionalLight, so the radius is arbitrary.
+    function applyKeyLight(key) {
+      const az = THREE.MathUtils.degToRad(+azInput.value);
+      const el = THREE.MathUtils.degToRad(+elInput.value);
+      const r = 13;
+      key.position.set(r * Math.cos(el) * Math.cos(az), r * Math.sin(el), r * Math.cos(el) * Math.sin(az));
+      key.color.set(colorInput.value);
     }
-    for (const gen of ['all', ...gens]) {
-      const btn = document.createElement('button');
-      btn.textContent = gen;
-      btn.dataset.gen = gen;
-      btn.onclick = () => setFilter(gen);
-      filtersEl.appendChild(btn);
+    function updateKeyLights() {
+      for (const c of live) applyKeyLight(c.key);
+      document.getElementById('light-az-val').textContent = azInput.value;
+      document.getElementById('light-el-val').textContent = elInput.value;
+    }
+    azInput.oninput = elInput.oninput = colorInput.oninput = updateKeyLights;
+
+    // ── Card lifecycle ────────────────────────────────────────────────────────
+    function exitSingle() {
+      document.body.classList.remove('single');
+      for (const c of live) c.el.classList.remove('focused');
     }
 
-    for (const { seed, gen, file } of manifest) {
-      const card   = document.createElement('div');
+    function createCard({ seed, gen, file }) {
+      const card = document.createElement('div');
       card.className = 'card';
-      cards.push({ el: card, gen: gen || 'spaceship' });
 
       const canvas = document.createElement('canvas');
       card.appendChild(canvas);
 
-      const label  = document.createElement('div');
+      const fsBtn = document.createElement('button');
+      fsBtn.className = 'fs-toggle';
+      fsBtn.title = 'Toggle full-page view';
+      fsBtn.innerHTML =
+        '<svg class="expand" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">' +
+          '<path d="M1 5V1h4M11 1h4v4M15 11v4h-4M5 15H1v-4"/></svg>' +
+        '<svg class="collapse" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">' +
+          '<path d="M5 1v4H1M15 5h-4V1M11 15v-4h4M1 11h4v4"/></svg>';
+      fsBtn.onclick = () => {
+        const focusing = !card.classList.contains('focused');
+        card.classList.toggle('focused', focusing);
+        document.body.classList.toggle('single', focusing);
+        if (!focusing) card.scrollIntoView({ block: 'nearest' });
+      };
+      card.appendChild(fsBtn);
+
+      const label = document.createElement('div');
       label.className = 'card-label';
       label.textContent = gen ? `${seed}  ${gen}` : seed;
       card.appendChild(label);
 
       gallery.appendChild(card);
 
-      // Three.js scene for this card
       const W = canvas.offsetWidth  || 300;
       const H = canvas.offsetHeight || 280;
 
@@ -167,15 +271,23 @@
       const scene = new THREE.Scene();
       scene.background = new THREE.Color(0x10101e);
 
+      // Environment map per renderer: a texture belongs to the WebGL context
+      // that created it and cannot be bound in another.
+      const pmrem  = new THREE.PMREMGenerator(renderer);
+      const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+      scene.environment = envTex;
+      scene.environmentIntensity = 0.35;
+
       const camera = new THREE.PerspectiveCamera(40, W / H, 0.01, 2000);
 
       // Low ambient + environment reflections: the hull reads as metal
       // rather than plastic once it has something to reflect.
       scene.add(new THREE.AmbientLight(0xffffff, 0.15));
       const key = new THREE.DirectionalLight(0xffffff, 2.0);
-      key.position.set(6, 10, 6);
+      applyKeyLight(key);
       scene.add(key);
-      const rim = new THREE.DirectionalLight(0x4466ff, 1.2);
+      const rim = new THREE.DirectionalLight(0xffffff, 1.2);
       rim.position.set(-6, 2, -8);
       scene.add(rim);
       const fill = new THREE.DirectionalLight(0xffffff, 0.25);
@@ -188,12 +300,13 @@
       controls.enableDamping   = true;
       controls.dampingFactor   = 0.06;
 
-      scenes.push({ renderer, scene, camera, controls });
+      const entry = { el: card, renderer, scene, camera, controls, key, envTex, disposed: false };
 
-      // Load the model
       gltfLoad.load(
         `${seed}/${file || 'spaceship.gltf'}`,
         (gltf) => {
+          // The page may have changed while the model was loading.
+          if (entry.disposed) { disposeObject(gltf.scene); return; }
           scene.add(gltf.scene);
 
           // Fit camera to bounding box
@@ -213,11 +326,15 @@
           controls.update();
         },
         undefined,
-        () => { label.textContent = `${seed}  (load failed)`; label.classList.add('error'); },
+        () => {
+          if (entry.disposed) return;
+          label.textContent = `${seed}  (load failed)`;
+          label.classList.add('error');
+        },
       );
 
       // Keep canvas pixel dimensions in sync with CSS layout size
-      new ResizeObserver(() => {
+      entry.resize = new ResizeObserver(() => {
         const w = canvas.clientWidth;
         const h = canvas.clientHeight;
         if (w && h) {
@@ -225,26 +342,108 @@
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
         }
-      }).observe(canvas);
+      });
+      entry.resize.observe(canvas);
+
+      return entry;
     }
 
-    // ── Render loop ────────────────────────────────────────────────────────────
-    // Shared IBL: generate the room environment once, apply to every card
-    {
-      const pmrem = new THREE.PMREMGenerator(scenes[0].renderer);
-      const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-      for (const s of scenes) {
-        s.scene.environment = envTex;
-        s.scene.environmentIntensity = 0.35;
+    function disposeObject(root) {
+      root.traverse((o) => {
+        o.geometry?.dispose();
+        for (const m of [o.material].flat().filter(Boolean)) {
+          for (const v of Object.values(m)) if (v?.isTexture) v.dispose();
+          m.dispose();
+        }
+      });
+    }
+
+    function destroyCard(c) {
+      c.disposed = true;
+      c.resize.disconnect();
+      c.controls.dispose();
+      disposeObject(c.scene);
+      c.envTex.dispose();
+      c.renderer.dispose();
+      // Release the context now; waiting for GC can exceed the browser's cap
+      // when paging quickly.
+      c.renderer.forceContextLoss();
+      c.el.remove();
+    }
+
+    // ── Filter + paging ───────────────────────────────────────────────────────
+    const gens = [...new Set(manifest.map((e) => e.gen || 'spaceship'))];
+    let activeGen = 'all';
+    let page = 0;
+
+    const perPageInput = document.getElementById('per-page');
+    const pageInfo     = document.getElementById('page-info');
+    const prevBtn      = document.getElementById('prev');
+    const nextBtn      = document.getElementById('next');
+
+    const filtered = () =>
+      manifest.filter((e) => activeGen === 'all' || (e.gen || 'spaceship') === activeGen);
+    const perPage = () => Math.max(1, parseInt(perPageInput.value, 10) || 1);
+
+    function render() {
+      exitSingle();
+      for (const c of live) destroyCard(c);
+      const list  = filtered();
+      const n     = perPage();
+      const pages = Math.max(1, Math.ceil(list.length / n));
+      page = Math.min(Math.max(page, 0), pages - 1);
+      live = list.slice(page * n, page * n + n).map(createCard);
+      pageInfo.textContent = `${page + 1}/${pages}`;
+      prevBtn.disabled = page === 0;
+      nextBtn.disabled = page >= pages - 1;
+      layoutGrid();
+    }
+
+    // Column count whose cells are closest to square for the visible area.
+    // Height is measured from the viewport, since the gallery itself grows
+    // with its rows.
+    function layoutGrid() {
+      const n = live.length;
+      if (!n) return;
+      const W = gallery.clientWidth;
+      const H = window.innerHeight - gallery.getBoundingClientRect().top - window.scrollY;
+      let best = 1, bestScore = -1;
+      for (let c = 1; c <= n; c++) {
+        const aspect = (W / c) / (H / Math.ceil(n / c));
+        const score  = Math.min(aspect, 1 / aspect);
+        if (score > bestScore) { bestScore = score; best = c; }
       }
-      pmrem.dispose();
+      gallery.style.setProperty('--cols', best);
+    }
+    window.addEventListener('resize', layoutGrid);
+
+    prevBtn.onclick = () => { page--; render(); };
+    nextBtn.onclick = () => { page++; render(); };
+    perPageInput.onchange = () => { page = 0; render(); };
+
+    const filtersEl = document.getElementById('filters');
+    function setFilter(gen) {
+      activeGen = gen;
+      page = 0;
+      for (const btn of filtersEl.children)
+        btn.classList.toggle('active', btn.dataset.gen === gen);
+      render();
+    }
+    for (const gen of ['all', ...gens]) {
+      const btn = document.createElement('button');
+      btn.textContent = gen;
+      btn.dataset.gen = gen;
+      btn.onclick = () => setFilter(gen);
+      filtersEl.appendChild(btn);
     }
 
+    updateKeyLights();
     setFilter('all');
 
+    // ── Render loop ────────────────────────────────────────────────────────────
     (function animate() {
       requestAnimationFrame(animate);
-      for (const { renderer, scene, camera, controls } of scenes) {
+      for (const { renderer, scene, camera, controls } of live) {
         controls.update();
         renderer.render(scene, camera);
       }
