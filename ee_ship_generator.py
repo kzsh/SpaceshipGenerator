@@ -287,6 +287,48 @@ def add_fin_to_face(bm, face):
     scale_face(bm, face, uniform(0.2, 0.5), uniform(0.2, 0.5), uniform(0.2, 0.5))
     return face
 
+# --- UVs ----------------------------------------------------------------------
+
+# World units covered by one repeat of the hull texture.
+UV_TILE_SIZE = 2.0
+
+# eps sits above the ~1e-4 normal noise the bevel leaves on faces lying in a
+# mirror plane; below it the face folds by which side its center is on.
+def _mirror_sign(component, fallback):
+    eps = 1e-3
+    if component > eps:
+        return 1.0
+    if component < -eps:
+        return -1.0
+    return -1.0 if fallback < -eps else 1.0
+
+# Projects each face onto its own plane, centered on the face, at a fixed
+# world scale. Y and Z are folded to their positive side before building the
+# frame, so a face and its port/starboard or top/bottom mirror image get
+# identical UVs at mirrored vertices and the texture reads as a mirror image.
+# Faces whose normal lies in a mirror plane fold by the side their center sits
+# on; z = 0 is the keel plane here, before the origin is moved.
+def assign_face_uvs(bm):
+    bm.normal_update()
+    uv_layer = bm.loops.layers.uv.verify()
+    for face in bm.faces:
+        n = face.normal
+        c = face.calc_center_median()
+        sy = _mirror_sign(n.y, c.y)
+        sz = _mirror_sign(n.z, c.z)
+        nf = Vector((n.x, sy * n.y, sz * n.z))
+        u = Vector((1, 0, 0)) - nf * nf.x
+        if u.length < 1e-4:
+            # Face points along x; fall back to z as the reference axis.
+            u = Vector((0, 0, 1)) - nf * nf.z
+        u.normalize()
+        v = nf.cross(u)
+        for loop in face.loops:
+            d = loop.vert.co - c
+            df = Vector((d.x, sy * d.y, sz * d.z))
+            loop[uv_layer].uv = (df.dot(u) / UV_TILE_SIZE + 0.5,
+                                 df.dot(v) / UV_TILE_SIZE + 0.5)
+
 # --- materials ----------------------------------------------------------------
 
 def getShaderNode(mat):
@@ -508,25 +550,29 @@ def generate_spaceship(random_seed='',
     bpy.context.view_layer.objects.active = obj
     obj.select_set(True)
 
-    # Center the origin on the mass, then put it back at the world origin
-    bpy.ops.object.origin_set(type='ORIGIN_CENTER_OF_MASS')
-    ob = bpy.context.object
-    ob.location = (0, 0, 0)
-
+    # Applied here so its faces get their own projected UVs below. Left live,
+    # the modifier copies UVs onto its faces from neighbors chosen by element
+    # order, which differs between the two symmetrized halves.
     if apply_bevel_modifier:
-        bevel_modifier = ob.modifiers.new('Bevel', 'BEVEL')
+        bevel_modifier = obj.modifiers.new('Bevel', 'BEVEL')
         bevel_modifier.width = uniform(5, 20)
         bevel_modifier.offset_type = 'PERCENT'
         bevel_modifier.segments = 2
         bevel_modifier.profile = 0.25
         bevel_modifier.limit_method = 'NONE'
+        bpy.ops.object.modifier_apply(modifier=bevel_modifier.name)
 
-    # Cube projection matches the box-projected textures and gives every
-    # face a UV the glTF exporter can use.
-    bpy.ops.object.mode_set(mode='EDIT')
-    bpy.ops.mesh.select_all(action='SELECT')
-    bpy.ops.uv.cube_project()
-    bpy.ops.object.mode_set(mode='OBJECT')
+    # Before origin_set: assign_face_uvs relies on z = 0 being the keel plane.
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    assign_face_uvs(bm)
+    bm.to_mesh(obj.data)
+    bm.free()
+
+    # Center the origin on the mass, then put it back at the world origin
+    bpy.ops.object.origin_set(type='ORIGIN_CENTER_OF_MASS')
+    ob = bpy.context.object
+    ob.location = (0, 0, 0)
 
     me = ob.data
     if assign_materials:
