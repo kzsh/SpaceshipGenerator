@@ -11,7 +11,6 @@
 # Same bmesh approach and textures/ set as the original generator, but the
 # hull is lofted as a tapering tube instead of a perturbed extrusion chain.
 
-import heapq
 import os
 from colorsys import hls_to_rgb
 from enum import IntEnum
@@ -20,6 +19,7 @@ from random import randint, random, randrange, seed, uniform
 
 import bmesh
 import bpy
+import numpy as np
 from mathutils import Matrix, Vector, kdtree
 
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -288,82 +288,24 @@ def add_fin_to_face(bm, face):
     scale_face(bm, face, uniform(0.2, 0.5), uniform(0.2, 0.5), uniform(0.2, 0.5))
     return face
 
-# --- UVs ----------------------------------------------------------------------
+# --- hull panel texture ---------------------------------------------------------
 
-# World units covered by one repeat of the hull texture.
-UV_TILE_SIZE = 2.0
+# Each canonical face gets its own island in a generated normal-map atlas,
+# laid out true to shape. Panel lines are drawn into the islands along strips
+# of quads (rings), at fractions shared by every quad in the strip, so a line
+# leaving one quad enters the next at the same point and carries on through
+# the bevel's quads around creases.
 
-# eps sits above the ~1e-4 asymmetry the bevel leaves near the mirror planes.
-def _mirror_sign(component, fallback):
-    eps = 1e-3
-    if component > eps:
-        return 1.0
-    if component < -eps:
-        return -1.0
-    return -1.0 if fallback < -eps else 1.0
-
-# Projects a face onto its own plane at a fixed world scale, measured from the
-# object origin, with Y and Z folded to their positive side. Lays out the
-# root face of each unfolded piece. z = 0 is the keel plane here, before the
-# origin is moved.
-def _planar_uvs(face, uv_layer):
-    n = face.normal
-    c = face.calc_center_median()
-    sy = _mirror_sign(c.y, n.y)
-    sz = _mirror_sign(c.z, n.z)
-    nf = Vector((n.x, sy * n.y, sz * n.z))
-    # Reference axis switches at 45 degrees, as in a box projection, so the
-    # frame does not follow normal noise on faces pointing along x.
-    if abs(nf.x) < 0.7071:
-        u = Vector((1, 0, 0)) - nf * nf.x
-    else:
-        u = Vector((0, 0, 1)) - nf * nf.z
-    u.normalize()
-    v = nf.cross(u)
-    for loop in face.loops:
-        p = loop.vert.co
-        pf = Vector((p.x, sy * p.y, sz * p.z))
-        loop[uv_layer].uv = (pf.dot(u) / UV_TILE_SIZE, pf.dot(v) / UV_TILE_SIZE)
-
-def _loop_at(face, vert):
-    for loop in face.loops:
-        if loop.vert is vert:
-            return loop
-
-# Lays face b flat against placed face a by rotating it about their shared
-# edge, so the edge's UVs match exactly and b keeps its true shape.
-def _unfold(a, b, edge, uv_layer):
-    v0, v1 = edge.verts
-    uv0 = _loop_at(a, v0)[uv_layer].uv.copy()
-    uv1 = _loop_at(a, v1)[uv_layer].uv.copy()
-    p0 = v0.co
-    e3 = v1.co - p0
-    span = uv1 - uv0
-    if e3.length < 1e-9 or span.length < 1e-12:
-        _planar_uvs(b, uv_layer)
-        return
-    e3.normalize()
-    E = span.normalized()
-    perp = Vector((-E.y, E.x))
-    # Handedness of a's layout relative to its normal, read from a's vertex
-    # farthest from the edge; slivers make nearer ones unreliable.
-    wa = a.normal.cross(e3)
-    r = max((l for l in a.loops if l.vert not in edge.verts),
-            key=lambda l: abs((l.vert.co - p0).dot(wa)), default=None)
-    sign = 1.0
-    if r is not None:
-        ba = (r.vert.co - p0).dot(wa)
-        ba_uv = (r[uv_layer].uv - uv0).dot(perp)
-        sign = 1.0 if ba * ba_uv >= 0 else -1.0
-    wb = b.normal.cross(e3)
-    for loop in b.loops:
-        if loop.vert is v0:
-            loop[uv_layer].uv = uv0
-        elif loop.vert is v1:
-            loop[uv_layer].uv = uv1
-        else:
-            d = loop.vert.co - p0
-            loop[uv_layer].uv = uv0 + (E * d.dot(e3) + perp * (sign * d.dot(wb))) / UV_TILE_SIZE
+ATLAS_SIZE = 2048
+ATLAS_PAD = 4           # texels of bleed around each island, for filtering
+ATLAS_FILL = 0.7        # share of the atlas the packed islands aim to cover
+PANEL_SIZE = 0.1        # target world spacing between panel lines
+# Strips at least this wide get one line even when narrower than the panel
+# spacing; narrower ones (bevel strips) get none.
+MIN_LINE_EDGE = 0.06
+GROOVE_WIDTH = 0.01     # world half-width of a panel line
+GROOVE_MIN_TEXELS = 1.5
+GROOVE_TILT = 0.7       # tangent-space slope of the groove walls
 
 # Mirror twin of each face: the face whose center sits at the mirrored
 # position, within the bevel's ~1e-4 asymmetry.
@@ -385,170 +327,307 @@ def _copy_mirrored(dst, src, mirror, uv_layer):
         match = min(src.loops, key=lambda l: (l.vert.co - target).length_squared)
         loop[uv_layer].uv = match[uv_layer].uv
 
-# Edges across a strip of quads, starting at loop l's edge and stepping to
-# the opposite edge of each quad in the set.
-def _edge_ring(l, quads):
-    first = l.edge
-    ring = []
-    while True:
-        ring.append(l.edge)
-        if not l.edge.is_manifold:
-            break
-        l = l.link_loop_radial_next
-        if l.face not in quads:
-            break
-        l = l.link_loop_next.link_loop_next
-        if l.edge is first:
-            break
-    return ring
-
-# Average edge length of each edge ring, so every quad in a strip gets the
-# same UV width (Blender's follow_active_quads LENGTH_AVERAGE).
-def _ring_lengths(quads):
-    lengths = {}
-    for f in quads:
-        ls = f.loops[:]
-        for a, b in ((ls[0], ls[2]), (ls[1], ls[3])):
-            if a.edge in lengths:
-                continue
-            ring = set(_edge_ring(a, quads)) | set(_edge_ring(b, quads))
-            avg = sum(e.calc_length() for e in ring) / len(ring)
-            for e in ring:
-                lengths[e] = avg
-    return lengths
-
-# Lays a quad out as an axis-aligned rectangle, u along whichever of its
-# edges runs closest to the ship's length.
-def _rect_uvs(face, lengths, uv_layer):
-    ls = face.loops[:]
-    k = max(range(4), key=lambda i: abs((ls[i].link_loop_next.vert.co - ls[i].vert.co).normalized().x))
-    ls = ls[k:] + ls[:k]
-    lu = lengths[ls[0].edge] / UV_TILE_SIZE
-    lv = lengths[ls[1].edge] / UV_TILE_SIZE
-    for loop, uv in zip(ls, ((0, 0), (lu, 0), (lu, lv), (0, lv))):
-        loop[uv_layer].uv = uv
-
-# Extends the placed quad owning l_prev across l_prev's edge into the next
-# quad, continuing its UV rectangle. Port of follow_active_quads' apply_uv.
-def _extend_quad(l_prev, lengths, uv_layer):
-    l_a = [l_prev]
-    for _ in range(3):
-        l_a.append(l_a[-1].link_loop_next)
-    l_next = l_prev.link_loop_radial_next
-    if l_next.vert is not l_prev.vert:
-        l_b = [None, l_next, None, None]
-        l_b[0] = l_b[1].link_loop_next
-        l_b[3] = l_b[0].link_loop_next
-        l_b[2] = l_b[3].link_loop_next
-    else:
-        l_b = [l_next]
-        for _ in range(3):
-            l_b.append(l_b[-1].link_loop_next)
-    d1 = lengths[l_a[1].edge]
-    d2 = lengths[l_b[2].edge]
-    fac = d2 / d1 if d1 else 1.0
-    a = [l[uv_layer].uv for l in l_a]
-    for outer, inner, b_outer, b_inner in ((a[3], a[0], l_b[3], l_b[0]),
-                                           (a[2], a[1], l_b[2], l_b[1])):
-        b_inner[uv_layer].uv = inner
-        b_outer[uv_layer].uv = inner + (inner - outer) * fac
-
-# Lays quads out as rectangles that follow the hull's edge loops, so panel
-# lines in the texture stay parallel and perpendicular to the edges and run
-# on across quads in the same strip. Faces outside quad strips are unfolded
-# from placed neighbors across the flattest edge first. Only the canonical
-# side is laid out: port faces copy their starboard twin, and faces below the
-# keel copy their twin above it where one exists, so both mirror pairs match
-# by construction. Pieces may overlap in UV space; the texture repeats, so
-# nothing is packed.
-def assign_face_uvs(bm):
-    bm.normal_update()
-    bm.faces.ensure_lookup_table()
-    uv_layer = bm.loops.layers.uv.verify()
-    faces = list(bm.faces)
+# Faces laid out here; the rest copy a mirror twin. Port faces copy their
+# starboard twin, and faces below the keel copy their twin above it where one
+# exists, so both mirror pairs match by construction. Returns (canonical
+# faces, {copy: (source, mirror)}); z copies sort first so a port face's
+# source has its UVs before it is copied.
+def _canonical_faces(faces):
     centers = [f.calc_center_median() for f in faces]
-
     mirror_y = lambda p: Vector((p.x, -p.y, p.z))
     mirror_z = lambda p: Vector((p.x, p.y, -p.z))
     y_twins = _find_twins(faces, centers, mirror_y)
     z_twins = _find_twins(faces, centers, mirror_z)
-
     eps = 1e-3
-    # source[f] = (face to copy from, mirror); absent means laid out here.
-    source = {}
+    copies = {}
     for i, c in enumerate(centers):
         if c.y < -eps and i in y_twins:
-            source[faces[i]] = (faces[y_twins[i]], mirror_y)
+            copies[faces[i]] = (faces[y_twins[i]], mirror_y, 1)
         elif c.z < -eps and i in z_twins:
-            source[faces[i]] = (faces[z_twins[i]], mirror_z)
-    canonical = [f for f in faces if f not in source]
-    canonical_set = set(canonical)
+            copies[faces[i]] = (faces[z_twins[i]], mirror_z, 0)
+    canonical = [f for f in faces if f not in copies]
+    ordered = dict(sorted(copies.items(), key=lambda kv: kv[1][2]))
+    return canonical, {f: (g, m) for f, (g, m, _) in ordered.items()}
+
+# Walks a strip of quads from loop l, whose edge is measured from vertex
+# start. Each quad's opposite edge is measured from the vertex joined to start
+# by a side edge, so a fraction t names the same point on every edge across
+# the strip. Records (entry loop, start, exit loop, exit start) per quad.
+def _walk_ring(l, start, quads, rung_of, ring, edges):
+    while True:
+        f = l.face
+        side = 0 if f.loops[0] is l or f.loops[2] is l else 1
+        if (f, side) in rung_of:
+            return
+        lo = l.link_loop_next.link_loop_next
+        start2 = lo.link_loop_next.vert if start is l.vert else lo.vert
+        rung_of[(f, side)] = ring
+        ring['rungs'].append((l, start, lo, start2))
+        edges.add(lo.edge)
+        if not lo.edge.is_manifold:
+            return
+        l = lo.link_loop_radial_next
+        if l.face not in quads:
+            return
+        start = start2
+
+def _build_rings(quads):
+    rung_of = {}
+    rings = []
+    for f in quads:
+        for side in (0, 1):
+            if (f, side) in rung_of:
+                continue
+            l = f.loops[side]
+            ring = {'rungs': []}
+            edges = {l.edge}
+            _walk_ring(l, l.vert, quads, rung_of, ring, edges)
+            # And the other way, from the far side of the entry edge.
+            if l.edge.is_manifold:
+                back = l.link_loop_radial_next
+                if back.face in quads:
+                    _walk_ring(back, l.vert, quads, rung_of, ring, edges)
+            avg = sum(e.calc_length() for e in edges) / len(edges)
+            n = max(round(avg / PANEL_SIZE) - 1, 1 if avg >= MIN_LINE_EDGE else 0)
+            ring['ts'] = [(i + 1) / (n + 1) for i in range(n)]
+            rings.append(ring)
+    return rings
+
+def _edge_point(l, start, t):
+    a, b = l.vert.co, l.link_loop_next.vert.co
+    if start is not l.vert:
+        a, b = b, a
+    return a.lerp(b, t)
+
+NGON_INSET = 0.02       # world inset of the border groove in non-quads
+
+def _ray_hit(p, d, poly):
+    best = None
+    for i in range(len(poly)):
+        a, b = poly[i], poly[(i + 1) % len(poly)]
+        e = b - a
+        den = d.x * e.y - d.y * e.x
+        if abs(den) < 1e-12:
+            continue
+        w = a - p
+        s = (w.x * e.y - w.y * e.x) / den
+        r = (w.x * d.y - w.y * d.x) / den
+        if s > 1e-9 and -1e-9 <= r <= 1 + 1e-9 and (best is None or s < best):
+            best = s
+    return None if best is None else p + d * best
+
+# Carries panel lines entering a triangle or n-gon onward: a collinear,
+# opposed pair joins straight across; any other line ends on a groove inset
+# from the face outline, so every line meets another line. Entries are
+# (edge, 3D point on it, 3D direction of travel). Lines entering from mirror
+# copies are not in entries; they are added by mirroring the canonical ones
+# onto edges whose neighbor is a copy.
+def _continue_lines(face, entries, canonical_set):
+    c, u, v = _face_frame(face)
+    n = face.normal
+    to2 = lambda p: Vector(((p - c).dot(u), (p - c).dot(v)))
+    to3 = lambda q: c + u * q.x + v * q.y
+    poly = [to2(l.vert.co) for l in face.loops]
+    center = sum(poly, Vector((0, 0))) / len(poly)
+
+    def inward(edge, d):
+        # Unfold the direction across the edge into this face's plane.
+        e = (edge.verts[1].co - edge.verts[0].co).normalized()
+        d = d.normalized()
+        along = d.dot(e)
+        w = n.cross(e)
+        mid = (edge.verts[0].co + edge.verts[1].co) / 2
+        if w.dot(face.calc_center_median() - mid) < 0:
+            w = -w
+        d3 = e * along + w * sqrt(max(0.0, 1 - along * along))
+        return Vector((d3.dot(u), d3.dot(v))).normalized()
+
+    pts = [(to2(p), inward(edge, d)) for edge, p, d in entries]
+    for mirror in (lambda p: Vector((p.x, -p.y, p.z)), lambda p: Vector((p.x, p.y, -p.z))):
+        for edge, p, d in entries:
+            mp = mirror(p)
+            target = min(face.edges, key=lambda e: _point_edge_dist(mp, e))
+            if _point_edge_dist(mp, target) > 1e-4 or target is edge:
+                continue
+            other = [g for g in target.link_faces if g is not face]
+            if other and other[0] not in canonical_set:
+                pts.append((to2(mp), inward(target, mirror(d))))
+
+    segments = []
+    used = set()
+    for i, (p, d) in enumerate(pts):
+        if i in used:
+            continue
+        for j in range(i + 1, len(pts)):
+            if j in used:
+                continue
+            q, dq = pts[j]
+            off = q - p
+            if d.dot(dq) < -0.996 and abs(off.x * d.y - off.y * d.x) < GROOVE_WIDTH:
+                segments.append((p, q))
+                used.update((i, j))
+                break
+
+    # Inset by scaling toward the center: exact for regular polygons, close
+    # enough for the near-regular caps the generator makes.
+    radius = min(_point_seg_dist2(center, poly[k], poly[(k + 1) % len(poly)])
+                 for k in range(len(poly)))
+    loose = [i for i in range(len(pts)) if i not in used]
+    if loose and radius > 2 * NGON_INSET:
+        k = (radius - NGON_INSET) / radius
+        inset = [center + (p - center) * k for p in poly]
+        segments += [(inset[i], inset[(i + 1) % len(inset)]) for i in range(len(inset))]
+        for i in loose:
+            p, d = pts[i]
+            hit = _ray_hit(p, d, inset)
+            if hit is not None:
+                segments.append((p, hit))
+    return [(to3(a), to3(b)) for a, b in segments]
+
+def _point_seg_dist2(p, a, b):
+    e = b - a
+    t = 0.0 if e.length_squared == 0 else max(0.0, min(1.0, (p - a).dot(e) / e.length_squared))
+    return (p - (a + e * t)).length
+
+def _point_edge_dist(p, edge):
+    a, b = edge.verts[0].co, edge.verts[1].co
+    e = b - a
+    t = 0.0 if e.length_squared == 0 else max(0.0, min(1.0, (p - a).dot(e) / e.length_squared))
+    return (p - (a + e * t)).length
+
+# Face-plane frame: u along the face's longest edge, v = n x u.
+def _face_frame(face):
+    longest = max(face.loops, key=lambda l: l.edge.calc_length())
+    u = longest.link_loop_next.vert.co - longest.vert.co
+    n = face.normal
+    u = u - n * u.dot(n)
+    if u.length < 1e-12:
+        u = Vector((1, 0, 0))
+    u.normalize()
+    return face.calc_center_median(), u, n.cross(u)
+
+# Packs islands (w, h in texels) into rows. Returns per-island offsets, or
+# None if they overflow the atlas.
+def _shelf_pack(sizes):
+    order = sorted(range(len(sizes)), key=lambda i: -sizes[i][1])
+    offsets = [None] * len(sizes)
+    x = y = row_h = 0
+    for i in order:
+        w, h = sizes[i]
+        if x + w > ATLAS_SIZE:
+            x, y, row_h = 0, y + row_h, 0
+        if y + h > ATLAS_SIZE or w > ATLAS_SIZE:
+            return None
+        offsets[i] = (x, y)
+        x += w
+        row_h = max(row_h, h)
+    return offsets
+
+# Normal-map texels for one island: shallow V-grooves along each segment,
+# walls tilted toward the line. Coordinates are in the face's plane frame.
+def _raster_island(pixels, ox, oy, w, h, origin, density, segments, groove):
+    xs = origin[0] + (np.arange(w) + 0.5) / density
+    ys = origin[1] + (np.arange(h) + 0.5) / density
+    px, py = np.meshgrid(xs, ys)
+    best = np.full(px.shape, np.inf)
+    dx = np.zeros(px.shape)
+    dy = np.zeros(px.shape)
+    for (ax, ay), (bx, by) in segments:
+        sx, sy = bx - ax, by - ay
+        ll = sx * sx + sy * sy
+        t = np.clip(((px - ax) * sx + (py - ay) * sy) / ll, 0, 1) if ll > 0 else 0
+        qx, qy = px - (ax + t * sx), py - (ay + t * sy)
+        d = np.hypot(qx, qy)
+        closer = d < best
+        best = np.where(closer, d, best)
+        dx = np.where(closer, qx, dx)
+        dy = np.where(closer, qy, dy)
+    # Smooth the wall edge over one texel to limit aliasing.
+    wall = np.clip((groove - best) * density, 0, 1) * GROOVE_TILT
+    inv = np.where(best > 0, 1 / np.maximum(best, 1e-12), 0)
+    nx = -dx * inv * wall
+    ny = -dy * inv * wall
+    nz = np.ones(px.shape)
+    norm = np.sqrt(nx * nx + ny * ny + nz * nz)
+    block = pixels[oy:oy + h, ox:ox + w]
+    block[..., 0] = nx / norm * 0.5 + 0.5
+    block[..., 1] = ny / norm * 0.5 + 0.5
+    block[..., 2] = nz / norm * 0.5 + 0.5
+
+# Lays every face into a generated atlas and draws panel lines into it.
+# Returns the normal-map image.
+def build_hull_texture(bm):
+    bm.normal_update()
+    uv_layer = bm.loops.layers.uv.verify()
+    faces = list(bm.faces)
+    canonical, copies = _canonical_faces(faces)
     quads = {f for f in canonical if len(f.verts) == 4}
-    lengths = _ring_lengths(quads)
+    rings = _build_rings(quads)
 
-    placed = set()
-    by_area = sorted(canonical, key=lambda f: -f.calc_area())
-
-    # Quad strips, breadth first from the largest quad of each region.
-    for root in by_area:
-        if root not in quads or root in placed:
-            continue
-        _rect_uvs(root, lengths, uv_layer)
-        placed.add(root)
-        frontier = [root]
-        while frontier:
-            nxt = []
-            for f in frontier:
-                for l in f.loops:
-                    if not l.edge.is_manifold:
+    # 3D panel-line segments per quad, and where they run into other faces.
+    canonical_set = set(canonical)
+    lines = {}
+    entries = {}
+    for ring in rings:
+        for l, start, lo, start2 in ring['rungs']:
+            for t in ring['ts']:
+                a, b = _edge_point(l, start, t), _edge_point(lo, start2, t)
+                lines.setdefault(l.face, []).append((a, b))
+                for loop, p, q in ((l, a, b), (lo, b, a)):
+                    if not loop.edge.is_manifold:
                         continue
-                    g = l.link_loop_radial_next.face
-                    if g in quads and g not in placed:
-                        _extend_quad(l, lengths, uv_layer)
-                        placed.add(g)
-                        nxt.append(g)
-            frontier = nxt
+                    other = loop.link_loop_radial_next.face
+                    if other in canonical_set and other not in quads:
+                        entries.setdefault(other, []).append((loop.edge, p, p - q))
+    for f, es in entries.items():
+        lines.setdefault(f, []).extend(_continue_lines(f, es, canonical_set))
 
-    # Everything else: unfold from placed neighbors, flattest edge first.
-    heap = []
-    counter = 0
+    # Face-plane layout and island sizes, densest that fits.
+    frames = {}
+    bounds = {}
+    for f in canonical:
+        c, u, v = _face_frame(f)
+        pts = [((l.vert.co - c).dot(u), (l.vert.co - c).dot(v)) for l in f.loops]
+        frames[f] = (c, u, v)
+        bounds[f] = (min(p[0] for p in pts), min(p[1] for p in pts),
+                     max(p[0] for p in pts), max(p[1] for p in pts))
+    area = sum((b[2] - b[0]) * (b[3] - b[1]) for b in bounds.values()) or 1.0
+    density = ATLAS_SIZE * sqrt(ATLAS_FILL / area)
+    while True:
+        sizes = [(int(np.ceil((bounds[f][2] - bounds[f][0]) * density)) + 2 * ATLAS_PAD,
+                  int(np.ceil((bounds[f][3] - bounds[f][1]) * density)) + 2 * ATLAS_PAD)
+                 for f in canonical]
+        offsets = _shelf_pack(sizes)
+        if offsets is not None:
+            break
+        density *= 0.9
 
-    def push_edges(a):
-        nonlocal counter
-        for edge in a.edges:
-            if len(edge.link_faces) != 2:
-                continue
-            b = edge.link_faces[0] if edge.link_faces[1] is a else edge.link_faces[1]
-            if b in placed or b not in canonical_set:
-                continue
-            flat = a.normal.dot(b.normal)
-            heapq.heappush(heap, (-flat, -edge.calc_length(), counter, a, b, edge))
-            counter += 1
+    groove = max(GROOVE_WIDTH, GROOVE_MIN_TEXELS / density)
+    pixels = np.empty((ATLAS_SIZE, ATLAS_SIZE, 4), dtype=np.float32)
+    pixels[...] = (0.5, 0.5, 1.0, 1.0)
+    for f, (ox, oy), (w, h) in zip(canonical, offsets, sizes):
+        c, u, v = frames[f]
+        minx, miny = bounds[f][0], bounds[f][1]
+        for l in f.loops:
+            d = l.vert.co - c
+            tx = ox + ATLAS_PAD + (d.dot(u) - minx) * density
+            ty = oy + ATLAS_PAD + (d.dot(v) - miny) * density
+            l[uv_layer].uv = (tx / ATLAS_SIZE, ty / ATLAS_SIZE)
+        segs = [(((a - c).dot(u), (a - c).dot(v)), ((b - c).dot(u), (b - c).dot(v)))
+                for a, b in lines.get(f, ())]
+        if segs:
+            origin = (minx - ATLAS_PAD / density, miny - ATLAS_PAD / density)
+            _raster_island(pixels, ox, oy, w, h, origin, density, segs, groove)
 
-    def drain():
-        while heap:
-            *_, a, b, edge = heapq.heappop(heap)
-            if b in placed:
-                continue
-            _unfold(a, b, edge, uv_layer)
-            placed.add(b)
-            push_edges(b)
-
-    for f in placed.copy():
-        push_edges(f)
-    drain()
-    for root in by_area:
-        if root in placed:
-            continue
-        _planar_uvs(root, uv_layer)
-        placed.add(root)
-        push_edges(root)
-        drain()
-
-    # z copies first: a port face's starboard twin may itself copy from above
-    # the keel.
-    for f, (g, mirror) in sorted(source.items(), key=lambda kv: kv[1][1] is mirror_y):
+    for f, (g, mirror) in copies.items():
         _copy_mirrored(f, g, mirror, uv_layer)
+
+    image = bpy.data.images.new('hull_panels', ATLAS_SIZE, ATLAS_SIZE, alpha=False)
+    image.colorspace_settings.is_data = True
+    image.pixels.foreach_set(pixels.ravel())
+    # Packed so the .blend carries it and the glTF exporter writes it out.
+    image.pack()
+    return image
 
 # --- materials ----------------------------------------------------------------
 
@@ -562,7 +641,7 @@ def getShaderInput(mat, name):
     shaderNode = getShaderNode(mat)
     return shaderNode.inputs[name]
 
-# Adds a box-projected hull normal map slot to a material.
+# Adds the generated hull normal map to a material, sampled through UVs.
 def add_hull_normal_map(mat, hull_normal_map):
     ntree = mat.node_tree
     shader = getShaderNode(mat)
@@ -570,14 +649,9 @@ def add_hull_normal_map(mat, hull_normal_map):
 
     teximage_node = ntree.nodes.new('ShaderNodeTexImage')
     teximage_node.image = hull_normal_map
-    teximage_node.image.colorspace_settings.is_data = True
-    teximage_node.projection = 'BOX'
     tex_coords_node = ntree.nodes.new('ShaderNodeTexCoord')
-    links.new(tex_coords_node.outputs['Object'], teximage_node.inputs['Vector'])
+    links.new(tex_coords_node.outputs['UV'], teximage_node.inputs['Vector'])
     normalMap_node = ntree.nodes.new('ShaderNodeNormalMap')
-    # Full strength reads as grime mottling; at this level the texture only
-    # breaks up flat shading while geometry/bevels carry the panel detail.
-    normalMap_node.inputs['Strength'].default_value = 0.15
     links.new(teximage_node.outputs[0], normalMap_node.inputs['Color'])
     links.new(normalMap_node.outputs['Normal'], shader.inputs['Normal'])
     return tex_coords_node
@@ -588,7 +662,7 @@ def set_hull_mat_basics(mat, color, hull_normal_map):
     shader_node.inputs["Base Color"].default_value = color
     return add_hull_normal_map(mat, hull_normal_map)
 
-def create_materials():
+def create_materials(hull_normal_map):
     ret = []
 
     for material in Material:
@@ -598,9 +672,6 @@ def create_materials():
 
     hull_base_color = hls_to_rgb(random(), uniform(0.05, 0.5), uniform(0, 0.25))
     hull_base_color = (hull_base_color[0], hull_base_color[1], hull_base_color[2], 1.0)
-
-    hull_normal_map = bpy.data.images.load(
-        resource_path('textures', 'hull_normal.png'), check_existing=True)
 
     mat = ret[Material.hull]
     set_hull_mat_basics(mat, hull_base_color, hull_normal_map)
@@ -783,10 +854,10 @@ def generate_spaceship(random_seed='',
         bevel_modifier.limit_method = 'NONE'
         bpy.ops.object.modifier_apply(modifier=bevel_modifier.name)
 
-    # Before origin_set: assign_face_uvs relies on z = 0 being the keel plane.
+    # Before origin_set: mirror twins are found across z = 0, the keel plane.
     bm = bmesh.new()
     bm.from_mesh(obj.data)
-    assign_face_uvs(bm)
+    hull_normal_map = build_hull_texture(bm)
     bm.to_mesh(obj.data)
     bm.free()
 
@@ -797,7 +868,7 @@ def generate_spaceship(random_seed='',
 
     me = ob.data
     if assign_materials:
-        for mat in create_materials():
+        for mat in create_materials(hull_normal_map):
             me.materials.append(mat)
 
     return ob
