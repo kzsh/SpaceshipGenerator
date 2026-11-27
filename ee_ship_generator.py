@@ -292,8 +292,7 @@ def add_fin_to_face(bm, face):
 # World units covered by one repeat of the hull texture.
 UV_TILE_SIZE = 2.0
 
-# eps sits above the ~1e-4 normal noise the bevel leaves on faces lying in a
-# mirror plane; below it the face folds by which side its center is on.
+# eps sits above the ~1e-4 asymmetry the bevel leaves near the mirror planes.
 def _mirror_sign(component, fallback):
     eps = 1e-3
     if component > eps:
@@ -302,32 +301,36 @@ def _mirror_sign(component, fallback):
         return -1.0
     return -1.0 if fallback < -eps else 1.0
 
-# Projects each face onto its own plane, centered on the face, at a fixed
-# world scale. Y and Z are folded to their positive side before building the
-# frame, so a face and its port/starboard or top/bottom mirror image get
-# identical UVs at mirrored vertices and the texture reads as a mirror image.
-# Faces whose normal lies in a mirror plane fold by the side their center sits
-# on; z = 0 is the keel plane here, before the origin is moved.
+# Projects each face onto its own plane at a fixed world scale, measured from
+# the object origin so neighbors sharing an orientation line up across their
+# common edge. Y and Z are folded to their positive side before projecting,
+# so a face and its port/starboard or top/bottom mirror image get identical
+# UVs at mirrored vertices and the texture reads as a mirror image. Faces fold
+# by the side their center sits on, so fold seams fall only on the mirror
+# planes; the normal decides for faces centered on a plane. z = 0 is the keel
+# plane here, before the origin is moved.
 def assign_face_uvs(bm):
     bm.normal_update()
     uv_layer = bm.loops.layers.uv.verify()
     for face in bm.faces:
         n = face.normal
         c = face.calc_center_median()
-        sy = _mirror_sign(n.y, c.y)
-        sz = _mirror_sign(n.z, c.z)
+        sy = _mirror_sign(c.y, n.y)
+        sz = _mirror_sign(c.z, n.z)
         nf = Vector((n.x, sy * n.y, sz * n.z))
-        u = Vector((1, 0, 0)) - nf * nf.x
-        if u.length < 1e-4:
-            # Face points along x; fall back to z as the reference axis.
+        # Reference axis switches at 45 degrees, as in a box projection.
+        # Switching only when x is nearly degenerate let normal noise steer
+        # u, so near-coplanar neighbors got unrelated frames.
+        if abs(nf.x) < 0.7071:
+            u = Vector((1, 0, 0)) - nf * nf.x
+        else:
             u = Vector((0, 0, 1)) - nf * nf.z
         u.normalize()
         v = nf.cross(u)
         for loop in face.loops:
-            d = loop.vert.co - c
-            df = Vector((d.x, sy * d.y, sz * d.z))
-            loop[uv_layer].uv = (df.dot(u) / UV_TILE_SIZE + 0.5,
-                                 df.dot(v) / UV_TILE_SIZE + 0.5)
+            p = loop.vert.co
+            pf = Vector((p.x, sy * p.y, sz * p.z))
+            loop[uv_layer].uv = (pf.dot(u) / UV_TILE_SIZE, pf.dot(v) / UV_TILE_SIZE)
 
 # --- materials ----------------------------------------------------------------
 
