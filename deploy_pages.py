@@ -100,11 +100,12 @@ def git(*args, cwd=None, check=True):
 
 
 def push_site(staging):
+    url = git('remote', 'get-url', REMOTE, cwd=HERE).stdout.strip()
     has_branch = git('ls-remote', '--exit-code', REMOTE, BRANCH,
                      cwd=HERE, check=False).returncode == 0
     if has_branch:
-        git('clone', '--depth', '1', '--branch', BRANCH,
-            REMOTE, staging, cwd=HERE)
+        # Cloned as origin, so the push below goes back to the same URL.
+        git('clone', '--depth', '1', '--branch', BRANCH, url, staging, cwd=HERE)
         # Replace contents wholesale, keep the cloned .git for incremental push
         for entry in os.listdir(staging):
             if entry != '.git':
@@ -113,9 +114,7 @@ def push_site(staging):
     else:
         # staging exists already (TemporaryDirectory); git init accepts that
         git('init', '-q', '-b', BRANCH, staging)
-        git('remote', 'add', REMOTE,
-            git('remote', 'get-url', REMOTE, cwd=HERE).stdout.strip(),
-            cwd=staging)
+        git('remote', 'add', REMOTE, url, cwd=staging)
 
     build_site(staging)
 
